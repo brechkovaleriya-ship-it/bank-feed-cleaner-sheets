@@ -1,8 +1,8 @@
 # Bank Feed Cleaner, COA Categorizer & Duplicate Catcher (Google Sheets + Apps Script)
 
-A self-contained, deterministic Google Sheets + Google Apps Script workbook for cleaning, categorizing, and duplicate-checking raw bank and credit card CSV exports—with **$0/month ongoing fees**, zero paid add-ons, and zero AI guesswork.
+A self-contained Google Sheets + Google Apps Script workbook for cleaning, categorizing, and duplicate-checking raw bank and credit card CSV exports using plain, editable rules.
 
-Everything runs **100% inside your own Google Drive**. No third-party servers, no external APIs, and no data leaves your Google account.
+Everything runs inside your own Google Drive—no external servers, third-party APIs, or AI calls.
 
 ---
 
