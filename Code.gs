@@ -1,0 +1,611 @@
+/**
+ * ============================================================================
+ * PROJECT 1: "No-AI" Bank Feed Cleaner, Auto-Categorizer & Duplicate Catcher
+ * ============================================================================
+ * 100% Native Google Sheets + Apps Script ($0/mo, zero paid add-ons, zero AI).
+ *
+ * HOW TO SET UP (30 SECONDS):
+ * 1. Create a blank Google Sheet in Google Drive.
+ * 2. Go to Extensions -> Apps Script.
+ * 3. Delete any starter code, paste this entire file, and click Save.
+ * 4. Select "setupWorkbook" in the toolbar dropdown and click Run.
+ *    (Approve permissions once—this script only touches your own Drive/Sheet.)
+ * 5. Return to your Sheet: all 6 tabs, formulas, conditional formatting,
+ *    sample messy bank CSV data, and the custom "Bank Cleaner" menu are ready.
+ * ============================================================================
+ */
+
+const CONFIG = {
+  EXPORT_FOLDER_NAME: 'Bank_Cleaner_Exports',
+  SHEET_START: '01_Start_Here',
+  SHEET_RAW: '02_Raw_Bank_CSV',
+  SHEET_RULES: '03_Rules_Table',
+  SHEET_CLEAN: '04_Cleaned_Feed',
+  SHEET_AMA: '05_Ask_My_Accountant',
+  SHEET_SUMMARY: '06_Monthly_Summary',
+  FORMULA_ROWS: 200
+};
+
+/**
+ * Adds the custom menu automatically whenever the Sheet is opened.
+ */
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('Bank Cleaner')
+    .addItem('1. Initialize / Reset Sample Workbook', 'setupWorkbook')
+    .addSeparator()
+    .addItem('2. Add Rule from Selected Row', 'addRuleFromSelectedRow')
+    .addItem('3. Expand Formulas to Match Raw Rows', 'refreshCleanedFormulas')
+    .addSeparator()
+    .addItem('4. Export Clean QBO/Xero CSV to Drive', 'exportCleanCsv')
+    .addItem('5. Export "Ask My Accountant" CSV to Drive', 'exportAskMyAccountantCsv')
+    .addItem('6. Export Monthly Summary PDF to Drive', 'exportSummaryPdf')
+    .addToUi();
+}
+
+/**
+ * Builds all 6 formatted tabs, sample messy bank/card feed, default rules,
+ * live Google Sheets formulas, conditional formatting, and executive summary.
+ */
+function setupWorkbook() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheetNames = [
+    CONFIG.SHEET_START,
+    CONFIG.SHEET_RAW,
+    CONFIG.SHEET_RULES,
+    CONFIG.SHEET_CLEAN,
+    CONFIG.SHEET_AMA,
+    CONFIG.SHEET_SUMMARY
+  ];
+
+  // Create or clear target sheets
+  const sheets = {};
+  sheetNames.forEach(function (name) {
+    let sh = ss.getSheetByName(name);
+    if (!sh) {
+      sh = ss.insertSheet(name);
+    } else {
+      sh.clear();
+      sh.clearConditionalFormatRules();
+    }
+    sheets[name] = sh;
+  });
+
+  // Remove default "Sheet1" if it still exists and is empty/unused
+  const defaultSheet = ss.getSheetByName('Sheet1');
+  if (defaultSheet && ss.getSheets().length > sheetNames.length) {
+    ss.deleteSheet(defaultSheet);
+  }
+
+  buildStartHere_(sheets[CONFIG.SHEET_START]);
+  buildRawBankSheet_(sheets[CONFIG.SHEET_RAW]);
+  buildRulesSheet_(sheets[CONFIG.SHEET_RULES]);
+  buildCleanedFeedSheet_(sheets[CONFIG.SHEET_CLEAN]);
+  buildAskMyAccountantSheet_(sheets[CONFIG.SHEET_AMA]);
+  buildMonthlySummarySheet_(sheets[CONFIG.SHEET_SUMMARY]);
+
+  // Set tab colors for clean visual architecture
+  sheets[CONFIG.SHEET_START].setTabColor('#1e293b');
+  sheets[CONFIG.SHEET_RAW].setTabColor('#2563eb');      // Blue = Paste Raw Input
+  sheets[CONFIG.SHEET_RULES].setTabColor('#0d9488');    // Teal = Editable Rules
+  sheets[CONFIG.SHEET_CLEAN].setTabColor('#64748b');    // Gray = Formula Engine
+  sheets[CONFIG.SHEET_AMA].setTabColor('#d97706');      // Amber = Needs Review
+  sheets[CONFIG.SHEET_SUMMARY].setTabColor('#16a34a');  // Green = Executive Output
+
+  // Order tabs cleanly
+  sheetNames.forEach(function (name, idx) {
+    ss.setActiveSheet(sheets[name]);
+    ss.moveActiveSheet(idx + 1);
+  });
+
+  ss.setActiveSheet(sheets[CONFIG.SHEET_SUMMARY]);
+  SpreadsheetApp.flush();
+
+  try {
+    SpreadsheetApp.getUi().alert(
+      'Bank Feed Cleaner Ready!\n\n' +
+      '• Paste raw bank/card CSVs into "02_Raw_Bank_CSV"\n' +
+      '• Edit keyword rules anytime in "03_Rules_Table"\n' +
+      '• Check duplicates & clean feed in "04_Cleaned_Feed"\n' +
+      '• Review unknowns in "05_Ask_My_Accountant"\n' +
+      '• Use the "Bank Cleaner" menu at the top to add rules or export CSVs/PDFs.'
+    );
+  } catch (e) {
+    // Ignore alert if triggered headless from Apps Script editor without active UI
+  }
+}
+
+/* ==========================================================================
+ * TAB BUILDERS
+ * ========================================================================== */
+
+function buildStartHere_(sh) {
+  sh.setHiddenGridlines(true);
+  sh.setColumnWidth(1, 36);
+  sh.setColumnWidth(2, 240);
+  sh.setColumnWidth(3, 560);
+
+  sh.getRange('B2:C2').merge()
+    .setValue('Bank Feed Cleaner, Auto-Categorizer & Duplicate Catcher')
+    .setFontSize(18).setFontWeight('bold').setFontColor('#ffffff')
+    .setBackground('#0f172a').setVerticalAlignment('middle');
+  sh.setRowHeight(2, 46);
+
+  sh.getRange('B3:C3').merge()
+    .setValue('100% deterministic Google Sheets + Apps Script workflow — zero AI guesswork, $0/month ongoing cost.')
+    .setFontSize(10.5).setFontColor('#cbd5e1').setBackground('#1e293b')
+    .setVerticalAlignment('middle');
+  sh.setRowHeight(3, 28);
+
+  const steps = [
+    ['Tab / Step', 'How It Works'],
+    ['1. 02_Raw_Bank_CSV (Blue)', 'Paste raw bank or credit card CSV rows (Date, Raw_Memo, Amount, Source_Account). Messy prefixes like POS DEBIT, ACH DEBIT, SQ *, and random store codes are handled automatically.'],
+    ['2. 03_Rules_Table (Teal)', 'Maintain your keyword-to-COA rules (supports pipe-separated OR terms like AMZN|AMAZON). Top-to-bottom priority—first matching rule wins.'],
+    ['3. 04_Cleaned_Feed (Gray)', 'Live Google Sheets formulas strip noisy prefixes, assign Clean Payee + COA Code + Category, and flag Same-Date + Same-Amount possible duplicates automatically.'],
+    ['4. 05_Ask_My_Accountant (Amber)', 'Auto-filtered list of the 10–15% of transactions that did not match any rule yet. Select any row and use Bank Cleaner -> Add Rule from Selected Row to teach it permanently.'],
+    ['5. 06_Monthly_Summary (Green)', 'Live KPI dashboard (Inflows, Outflows, Net Cash Flow, Auto-Categorized %, Duplicates) + QUERY summary grouped by COA Code.'],
+    ['6. 1-Click Exports (Top Menu)', 'Use the "Bank Cleaner" menu to export a QBO/Xero-ready CSV, an "Ask My Accountant" CSV, or a formatted Monthly Summary PDF straight to Google Drive.']
+  ];
+
+  const range = sh.getRange(5, 2, steps.length, 2);
+  range.setValues(steps).setWrap(true).setVerticalAlignment('middle').setFontSize(10.5);
+  sh.getRange(5, 2, 1, 2).setBackground('#e2e8f0').setFontWeight('bold').setFontColor('#0f172a');
+  sh.getRange(6, 2, steps.length - 1, 1).setFontWeight('bold').setFontColor('#1e293b').setBackground('#f8fafc');
+  sh.getRange(6, 3, steps.length - 1, 1).setBackground('#ffffff');
+  range.setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+  sh.setRowHeight(5, 30);
+  for (let r = 6; r < 5 + steps.length; r++) {
+    sh.setRowHeight(r, 46);
+  }
+}
+
+function buildRawBankSheet_(sh) {
+  const headers = [['Date', 'Raw_Memo', 'Amount', 'Source_Account']];
+  const sampleData = [
+    ['2026-11-02', 'ACH CREDIT STRIPE TRANSFER ST-9948102', 4820.50, 'Business Checking'],
+    ['2026-11-03', 'POS DEBIT AMZN MKTP US*2R8K190 AMZN.COM/BILL WA', -142.38, 'Business Visa'],
+    ['2026-11-04', 'ACH DEBIT GUSTO PAY 482910', -3450.00, 'Business Checking'],
+    ['2026-11-05', 'CHECKCARD 0819 FACEBK *8K2M9P3L22 MENLO PARK CA', -620.00, 'Business Visa'],
+    ['2026-11-06', 'SQ *BLUE BOTTLE COFFEE AUSTIN TX', -18.45, 'Business Visa'],
+    ['2026-11-07', 'DEBIT CARD PURCHASE GOOGLE *WORKSPACE GSUITE_CC', -43.20, 'Business Visa'],
+    ['2026-11-08', 'ACH DEBIT INTUIT *QUICKBOOKS ONLINE', -90.00, 'Business Checking'],
+    ['2026-11-09', 'ACH CREDIT CLIENT WIRE - HARBOR MILL LLC', 6250.00, 'Business Checking'],
+    ['2026-11-10', 'CHECKCARD 0819 MERIDIAN LABS AUSTIN TX', -285.00, 'Business Visa'],
+    ['2026-11-11', 'POS DEBIT UBER *TRIP HELP.UBER.COM CA', -34.80, 'Business Visa'],
+    ['2026-11-12', 'ACH DEBIT MONTHLY SERVICE FEE', -25.00, 'Business Checking'],
+    ['2026-11-13', 'POS DEBIT OFFICE DEPOT #1142 AUSTIN TX', -89.14, 'Business Visa'],
+    ['2026-11-14', 'DEBIT CARD PURCHASE ADOBE *CREATIVE CLOUD', -59.99, 'Business Visa'],
+    ['2026-11-15', 'ACH CREDIT STRIPE TRANSFER ST-9952014', 3910.25, 'Business Checking'],
+    ['2026-11-16', 'TST *TORCHYS TACOS AUSTIN TX', -46.70, 'Business Visa'],
+    ['2026-11-17', 'CHECKCARD 0819 DELTA AIR 0062319481022', -412.60, 'Business Visa'],
+    ['2026-11-18', 'ACH DEBIT GUSTO PAY 488219', -3450.00, 'Business Checking'],
+    ['2026-11-19', 'POS DEBIT AMZN MKTP US*9Q1L042 AMZN.COM/BILL WA', -64.95, 'Business Visa'],
+    ['2026-11-20', 'CHECKCARD 0819 REDWOOD DESIGN CO SAN DIEGO CA', -750.00, 'Business Visa'],
+    ['2026-11-22', 'ACH DEBIT OWNER TRANSFER TO SAVINGS 4410', -1500.00, 'Business Checking'],
+    ['2026-11-24', 'CHECKCARD 0819 FACEBK *9M4P1K8W11 MENLO PARK CA', -580.00, 'Business Visa'],
+    ['2026-11-25', 'CHECKCARD 0819 MERIDIAN LABS AUSTIN TX', -142.50, 'Business Visa'],
+    ['2026-11-26', 'POS DEBIT HOME DEPOT #0514 AUSTIN TX', -194.22, 'Business Visa'],
+    ['2026-11-28', 'ACH DEBIT INTUIT *QUICKBOOKS ONLINE', -90.00, 'Business Checking'],
+    ['2026-11-28', 'ACH DEBIT INTUIT *QUICKBOOKS ONLINE', -90.00, 'Business Checking']
+  ];
+
+  sh.getRange(1, 1, 1, 4).setValues(headers)
+    .setBackground('#1d4ed8').setFontColor('#ffffff').setFontWeight('bold');
+  sh.getRange(2, 1, sampleData.length, 4).setValues(sampleData);
+
+  sh.getRange(2, 1, sampleData.length, 1).setNumberFormat('yyyy-mm-dd');
+  sh.getRange(2, 3, sampleData.length, 1).setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+  sh.setFrozenRows(1);
+  sh.setColumnWidth(1, 115);
+  sh.setColumnWidth(2, 420);
+  sh.setColumnWidth(3, 125);
+  sh.setColumnWidth(4, 165);
+}
+
+function buildRulesSheet_(sh) {
+  const headers = [['Keyword_Pattern (Regex OR "|")', 'Clean_Payee', 'COA_Code', 'Category']];
+  const defaultRules = [
+    ['STRIPE TRANSFER|CLIENT WIRE|PAYPAL TRANSFER', 'Client & Sales Deposit', '4000', 'Client & Sales Revenue'],
+    ['OWNER TRANSFER|TRANSFER TO SAVINGS', 'Internal Bank Transfer', '1090', 'Owner / Internal Transfer'],
+    ['AMZN|AMAZON', 'Amazon', '6110', 'Office & Supplies'],
+    ['OFFICE DEPOT|STAPLES', 'Office Depot', '6110', 'Office & Supplies'],
+    ['GOOGLE \\*WORKSPACE|ADOBE|QUICKBOOKS|INTUIT|SLACK|NOTION', 'Software Subscription', '6210', 'Software & Subscriptions'],
+    ['GUSTO', 'Gusto Payroll', '6300', 'Payroll & Wages'],
+    ['FACEBK|FACEBOOK|META ADS|GOOGLE ADS', 'Meta / Paid Ads', '6420', 'Advertising & Marketing'],
+    ['BLUE BOTTLE|STARBUCKS|TORCHYS|CHIPOTLE', 'Client / Team Meal', '6510', 'Meals & Entertainment'],
+    ['SERVICE FEE|WIRE FEE|BANK FEE', 'Bank Service Fee', '6620', 'Bank & Merchant Fees'],
+    ['UBER|LYFT|DELTA AIR|UNITED AIR|SOUTHWEST', 'Business Travel', '6710', 'Travel & Transit']
+  ];
+
+  sh.getRange(1, 1, 1, 4).setValues(headers)
+    .setBackground('#0f766e').setFontColor('#ffffff').setFontWeight('bold');
+  sh.getRange(2, 1, defaultRules.length, 4).setValues(defaultRules);
+  sh.getRange(2, 3, defaultRules.length, 1).setNumberFormat('@');
+  sh.setFrozenRows(1);
+
+  sh.setColumnWidth(1, 340);
+  sh.setColumnWidth(2, 210);
+  sh.setColumnWidth(3, 100);
+  sh.setColumnWidth(4, 220);
+}
+
+function buildCleanedFeedSheet_(sh) {
+  const headers = [[
+    'Date',
+    'Raw_Memo',
+    'Amount',
+    'Source_Account',
+    'Clean_Payee',
+    'COA_Code',
+    'Category',
+    'Status',
+    'Duplicate_Flag'
+  ]];
+
+  sh.getRange(1, 1, 1, 9).setValues(headers)
+    .setBackground('#334155').setFontColor('#ffffff').setFontWeight('bold');
+  sh.setFrozenRows(1);
+
+  writeCleanedFormulas_(sh, CONFIG.FORMULA_ROWS);
+
+  sh.setColumnWidth(1, 105);
+  sh.setColumnWidth(2, 330);
+  sh.setColumnWidth(3, 115);
+  sh.setColumnWidth(4, 145);
+  sh.setColumnWidth(5, 195);
+  sh.setColumnWidth(6, 95);
+  sh.setColumnWidth(7, 200);
+  sh.setColumnWidth(8, 150);
+  sh.setColumnWidth(9, 165);
+
+  // Conditional formatting for Ask My Accountant + Possible Duplicates
+  const statusRange = sh.getRange(2, 8, CONFIG.FORMULA_ROWS, 1);
+  const dupRange = sh.getRange(2, 9, CONFIG.FORMULA_ROWS, 1);
+
+  const ruleAuto = SpreadsheetApp.newConditionalFormatRule()
+    .whenTextEqualTo('Auto-Categorized')
+    .setBackground('#dcfce7').setFontColor('#166534')
+    .setRanges([statusRange]).build();
+
+  const ruleAma = SpreadsheetApp.newConditionalFormatRule()
+    .whenTextEqualTo('Ask My Accountant')
+    .setBackground('#fef3c7').setFontColor('#92400e').setBold(true)
+    .setRanges([statusRange]).build();
+
+  const ruleDup = SpreadsheetApp.newConditionalFormatRule()
+    .whenTextEqualTo('POSSIBLE DUPLICATE')
+    .setBackground('#fee2e2').setFontColor('#991b1b').setBold(true)
+    .setRanges([dupRange]).build();
+
+  sh.setConditionalFormatRules([ruleAuto, ruleAma, ruleDup]);
+}
+
+function writeCleanedFormulas_(sh, rowCount) {
+  const rawName = "'" + CONFIG.SHEET_RAW + "'";
+  const rulesName = "'" + CONFIG.SHEET_RULES + "'";
+
+  // Pull raw rows via open-range FILTER in A2 so right-click -> Delete Row / Insert Row
+  // in 02_Raw_Bank_CSV NEVER causes #REF! errors.
+  sh.getRange(2, 1, rowCount, 4).clearContent();
+  sh.getRange('A2').setFormula(
+    '=IFERROR(FILTER(' + rawName + '!A2:D,' + rawName + '!A2:A<>""),{"","","",""})'
+  );
+
+  const formulas = [];
+  for (let i = 0; i < rowCount; i++) {
+    const r = i + 2;
+
+    // Clean Payee: matches top-down regex rule first; otherwise strips bank prefixes cleanly
+    const fPayee =
+      '=IF(B' + r + '="","",IFERROR(' +
+        'INDEX(FILTER(' + rulesName + '!$B$2:$B,' + rulesName + '!$A$2:$A<>"",ARRAYFORMULA(REGEXMATCH(UPPER(B' + r + '),UPPER(' + rulesName + '!$A$2:$A)))),1),' +
+        'PROPER(TRIM(REGEXREPLACE(REGEXREPLACE(B' + r + ',"(?i)^(POS DEBIT|ACH DEBIT|ACH CREDIT|CHECKCARD \\d+|DEBIT CARD PURCHASE|SQ \\*|TST \\*)\\s*",""),"\\*.*$","")))))';
+
+    const fCoa =
+      '=IF(B' + r + '="","",IFERROR(' +
+        'INDEX(FILTER(' + rulesName + '!$C$2:$C,' + rulesName + '!$A$2:$A<>"",ARRAYFORMULA(REGEXMATCH(UPPER(B' + r + '),UPPER(' + rulesName + '!$A$2:$A)))),1),' +
+        '"9999"))';
+
+    const fCat =
+      '=IF(B' + r + '="","",IFERROR(' +
+        'INDEX(FILTER(' + rulesName + '!$D$2:$D,' + rulesName + '!$A$2:$A<>"",ARRAYFORMULA(REGEXMATCH(UPPER(B' + r + '),UPPER(' + rulesName + '!$A$2:$A)))),1),' +
+        '"Ask My Accountant"))';
+
+    const fStatus = '=IF(B' + r + '="","",IF(F' + r + '="9999","Ask My Accountant","Auto-Categorized"))';
+    const fDup    = '=IF(B' + r + '="","",IF(COUNTIFS($A$2:$A,A' + r + ',$C$2:$C,C' + r + ')>1,"POSSIBLE DUPLICATE","OK"))';
+
+    formulas.push([fPayee, fCoa, fCat, fStatus, fDup]);
+  }
+
+  sh.getRange(2, 5, rowCount, 5).setFormulas(formulas);
+  sh.getRange(2, 1, rowCount, 1).setNumberFormat('yyyy-mm-dd');
+  sh.getRange(2, 3, rowCount, 1).setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+  sh.getRange(2, 6, rowCount, 1).setNumberFormat('@');
+}
+
+function buildAskMyAccountantSheet_(sh) {
+  const headers = [['Date', 'Raw_Memo', 'Amount', 'Source_Account', 'Suggested_Payee', 'COA_Code', 'Category', 'Duplicate_Flag']];
+  sh.getRange(1, 1, 1, 8).setValues(headers)
+    .setBackground('#b45309').setFontColor('#ffffff').setFontWeight('bold');
+  sh.setFrozenRows(1);
+
+  const cleanName = "'" + CONFIG.SHEET_CLEAN + "'";
+  const filterFormula =
+    '=IFERROR(FILTER({' +
+      cleanName + '!A2:E,' + cleanName + '!F2:G,' + cleanName + '!I2:I' +
+    '}, ' + cleanName + '!H2:H="Ask My Accountant"), {"All transactions categorized!","","","","","","",""})';
+
+  sh.getRange('A2').setFormula(filterFormula);
+  sh.getRange('A2:A200').setNumberFormat('yyyy-mm-dd');
+  sh.getRange('C2:C200').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+
+  sh.setColumnWidth(1, 105);
+  sh.setColumnWidth(2, 340);
+  sh.setColumnWidth(3, 115);
+  sh.setColumnWidth(4, 145);
+  sh.setColumnWidth(5, 200);
+  sh.setColumnWidth(6, 95);
+  sh.setColumnWidth(7, 180);
+  sh.setColumnWidth(8, 155);
+}
+
+function buildMonthlySummarySheet_(sh) {
+  sh.setHiddenGridlines(true);
+  const cleanName = "'" + CONFIG.SHEET_CLEAN + "'";
+
+  sh.getRange('B2:F2').merge()
+    .setValue('Monthly Bank Feed Summary & Reconciliation Health')
+    .setFontSize(16).setFontWeight('bold').setFontColor('#ffffff')
+    .setBackground('#0f172a').setVerticalAlignment('middle');
+  sh.setRowHeight(2, 42);
+
+  // KPI Cards Row
+  const kpiLabels = [['Total Inflows', 'Total Outflows', 'Net Cash Flow', 'Auto-Categorized %', 'Duplicate Alerts']];
+  const kpiFormulas = [[
+    '=SUMIFS(' + cleanName + '!C2:C,' + cleanName + '!C2:C,">0")',
+    '=SUMIFS(' + cleanName + '!C2:C,' + cleanName + '!C2:C,"<0")',
+    '=SUM(' + cleanName + '!C2:C)',
+    '=IFERROR(COUNTIF(' + cleanName + '!H2:H,"Auto-Categorized")/(COUNTIF(' + cleanName + '!H2:H,"Auto-Categorized")+COUNTIF(' + cleanName + '!H2:H,"Ask My Accountant")),0)',
+    '=COUNTIF(' + cleanName + '!I2:I,"POSSIBLE DUPLICATE")'
+  ]];
+
+  sh.getRange('B4:F4').setValues(kpiLabels)
+    .setBackground('#e2e8f0').setFontWeight('bold').setFontSize(10).setHorizontalAlignment('center');
+  sh.getRange('B5:F5').setFormulas(kpiFormulas)
+    .setBackground('#f8fafc').setFontWeight('bold').setFontSize(15).setHorizontalAlignment('center');
+  sh.setRowHeight(5, 36);
+
+  sh.getRange('B5:D5').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+  sh.getRange('E5').setNumberFormat('0.0%');
+  sh.getRange('F5').setNumberFormat('0');
+  sh.getRange('B4:F5').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+
+  // Ask My Accountant callout bar
+  sh.getRange('B7:C7').merge().setValue('Uncategorized ("Ask My Accountant") Count & Total:')
+    .setFontWeight('bold').setBackground('#fef3c7').setFontColor('#92400e');
+  sh.getRange('D7').setFormula('=COUNTIF(' + cleanName + '!H2:H,"Ask My Accountant")&" txns"')
+    .setFontWeight('bold').setBackground('#fef3c7').setFontColor('#92400e').setHorizontalAlignment('center');
+  sh.getRange('E7:F7').merge()
+    .setFormula('=SUMIFS(' + cleanName + '!C2:C,' + cleanName + '!H2:H,"Ask My Accountant")')
+    .setNumberFormat('$#,##0.00;($#,##0.00);"-"')
+    .setFontWeight('bold').setBackground('#fef3c7').setFontColor('#92400e').setHorizontalAlignment('center');
+  sh.setRowHeight(7, 28);
+
+  // Category Breakdown via QUERY
+  sh.getRange('B9:F9').merge().setValue('Breakdown by Chart of Accounts (COA)')
+    .setFontSize(12).setFontWeight('bold').setFontColor('#0f172a').setBackground('#e2e8f0');
+  sh.setRowHeight(9, 28);
+
+  const queryFormula =
+    '=IFERROR(QUERY(FILTER(' + cleanName + '!A2:I,' + cleanName + '!B2:B<>""), ' +
+    '"select Col6, Col7, count(Col3), sum(Col3) group by Col6, Col7 order by Col6 ' +
+    'label Col6 \'COA Code\', Col7 \'Category\', count(Col3) \'Transactions\', sum(Col3) \'Net Amount\'" , 0), "No transactions yet")';
+
+  sh.getRange('B10').setFormula(queryFormula);
+  sh.getRange('B10:E10').setFontWeight('bold').setBackground('#1e293b').setFontColor('#ffffff');
+  sh.getRange('E11:E40').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+
+  sh.setColumnWidth(1, 28);
+  sh.setColumnWidth(2, 130);
+  sh.setColumnWidth(3, 240);
+  sh.setColumnWidth(4, 145);
+  sh.setColumnWidth(5, 160);
+  sh.setColumnWidth(6, 150);
+}
+
+/* ==========================================================================
+ * INTERACTIVE MENU ACTIONS
+ * ========================================================================== */
+
+/**
+ * Expands formula rows in 04_Cleaned_Feed if the user pastes more than 200 raw rows.
+ */
+function refreshCleanedFormulas() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const rawSh = ss.getSheetByName(CONFIG.SHEET_RAW);
+  const cleanSh = ss.getSheetByName(CONFIG.SHEET_CLEAN);
+  const neededRows = Math.max(CONFIG.FORMULA_ROWS, rawSh.getLastRow() + 25);
+  writeCleanedFormulas_(cleanSh, neededRows);
+  SpreadsheetApp.getUi().alert('Formulas refreshed for ' + neededRows + ' rows in ' + CONFIG.SHEET_CLEAN + '.');
+}
+
+/**
+ * Select any transaction row in 04_Cleaned_Feed or 05_Ask_My_Accountant to
+ * append a permanent categorization rule to 03_Rules_Table in seconds.
+ */
+function addRuleFromSelectedRow() {
+  const ui = SpreadsheetApp.getUi();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const activeSh = ss.getActiveSheet();
+  const name = activeSh.getName();
+
+  if (name !== CONFIG.SHEET_CLEAN && name !== CONFIG.SHEET_AMA) {
+    ui.alert('Select a transaction row in "' + CONFIG.SHEET_CLEAN + '" or "' + CONFIG.SHEET_AMA + '" first.');
+    return;
+  }
+
+  const row = activeSh.getActiveCell().getRow();
+  if (row < 2) {
+    ui.alert('Please select a data row (row 2 or below).');
+    return;
+  }
+
+  const rawMemo = String(activeSh.getRange(row, 2).getValue() || '').trim();
+  const suggestedPayee = String(activeSh.getRange(row, 5).getValue() || '').trim();
+  if (!rawMemo) {
+    ui.alert('The selected row has no Raw_Memo value.');
+    return;
+  }
+
+  const kwResp = ui.prompt(
+    'Add Categorization Rule (Step 1 of 3)',
+    'Raw Memo: "' + rawMemo + '"\n\nEnter the keyword pattern to match (e.g., MERIDIAN LABS or HOME DEPOT):',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (kwResp.getSelectedButton() !== ui.Button.OK) return;
+  const keyword = kwResp.getResponseText().trim();
+  if (!keyword) return;
+
+  const payeeResp = ui.prompt(
+    'Add Categorization Rule (Step 2 of 3)',
+    'Enter Clean Payee name (leave blank to use "' + suggestedPayee + '"):',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (payeeResp.getSelectedButton() !== ui.Button.OK) return;
+  const cleanPayee = payeeResp.getResponseText().trim() || suggestedPayee;
+
+  const coaResp = ui.prompt(
+    'Add Categorization Rule (Step 3 of 3)',
+    'Enter COA Code and Category separated by a comma (e.g., 6800, Contractors & Professional Fees):',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (coaResp.getSelectedButton() !== ui.Button.OK) return;
+  const parts = coaResp.getResponseText().split(',');
+  const coaCode = (parts[0] || '6900').trim();
+  const category = (parts.slice(1).join(',') || 'General Business Expense').trim();
+
+  const rulesSh = ss.getSheetByName(CONFIG.SHEET_RULES);
+  const nextRow = rulesSh.getLastRow() + 1;
+  rulesSh.getRange(nextRow, 1, 1, 4).setValues([[keyword, cleanPayee, coaCode, category]]);
+  rulesSh.getRange(nextRow, 3).setNumberFormat('@');
+  SpreadsheetApp.flush();
+
+  ui.alert('Rule added! All matching transactions across the sheet just updated automatically.');
+}
+
+/**
+ * Exports all non-empty rows from 04_Cleaned_Feed as a clean QBO/Xero-ready CSV.
+ */
+function exportCleanCsv() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(CONFIG.SHEET_CLEAN);
+  const values = sh.getDataRange().getDisplayValues();
+  const rows = [['Date', 'Payee', 'Memo', 'Amount', 'COA_Code', 'Category', 'Account', 'Duplicate_Flag']];
+
+  for (let i = 1; i < values.length; i++) {
+    if (!values[i][0]) continue;
+    rows.push([
+      values[i][0], // Date
+      values[i][4], // Clean_Payee
+      values[i][1], // Raw_Memo
+      values[i][2], // Amount
+      values[i][5], // COA_Code
+      values[i][6], // Category
+      values[i][3], // Source_Account
+      values[i][8]  // Duplicate_Flag
+    ]);
+  }
+
+  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd_HHmm');
+  const file = saveCsvToDrive_('Clean_Bank_Feed_QBO_Xero_' + stamp + '.csv', rows);
+  showFileLinkDialog_('Clean QBO/Xero CSV Exported', file);
+}
+
+/**
+ * Exports ONLY uncategorized "Ask My Accountant" rows as a separate CSV.
+ */
+function exportAskMyAccountantCsv() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sh = ss.getSheetByName(CONFIG.SHEET_CLEAN);
+  const values = sh.getDataRange().getDisplayValues();
+  const rows = [['Date', 'Raw_Memo', 'Amount', 'Source_Account', 'Suggested_Payee', 'Duplicate_Flag']];
+
+  for (let i = 1; i < values.length; i++) {
+    if (values[i][7] === 'Ask My Accountant') {
+      rows.push([values[i][0], values[i][1], values[i][2], values[i][3], values[i][4], values[i][8]]);
+    }
+  }
+
+  if (rows.length === 1) {
+    SpreadsheetApp.getUi().alert('Zero "Ask My Accountant" transactions left—nothing to export!');
+    return;
+  }
+
+  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd_HHmm');
+  const file = saveCsvToDrive_('Ask_My_Accountant_' + stamp + '.csv', rows);
+  showFileLinkDialog_('"Ask My Accountant" CSV Exported (' + (rows.length - 1) + ' rows)', file);
+}
+
+/**
+ * Exports 06_Monthly_Summary as a clean landscape PDF straight to Google Drive.
+ */
+function exportSummaryPdf() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const summarySh = ss.getSheetByName(CONFIG.SHEET_SUMMARY);
+  SpreadsheetApp.flush();
+
+  const url =
+    'https://docs.google.com/spreadsheets/d/' + ss.getId() + '/export?' +
+    'format=pdf&size=letter&portrait=false&fitw=true&sheetnames=false&printtitle=false&' +
+    'pagenumbers=false&gridlines=false&fzr=false&gid=' + summarySh.getSheetId();
+
+  const response = UrlFetchApp.fetch(url, {
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true
+  });
+
+  if (response.getResponseCode() !== 200) {
+    SpreadsheetApp.getUi().alert('PDF export failed (HTTP ' + response.getResponseCode() + '). Make sure the file is saved in Drive.');
+    return;
+  }
+
+  const stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd_HHmm');
+  const folder = getOrCreateFolder_(CONFIG.EXPORT_FOLDER_NAME);
+  const blob = response.getBlob().setName('Monthly_Bank_Summary_' + stamp + '.pdf');
+  const file = folder.createFile(blob);
+  showFileLinkDialog_('Monthly Summary PDF Exported', file);
+}
+
+/* ==========================================================================
+ * DRIVE & CSV HELPERS
+ * ========================================================================== */
+
+function getOrCreateFolder_(folderName) {
+  const iter = DriveApp.getFoldersByName(folderName);
+  return iter.hasNext() ? iter.next() : DriveApp.createFolder(folderName);
+}
+
+function saveCsvToDrive_(fileName, rows) {
+  const csvText = rows.map(function (row) {
+    return row.map(function (cell) {
+      const s = String(cell === null || cell === undefined ? '' : cell);
+      return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    }).join(',');
+  }).join('\r\n');
+
+  const folder = getOrCreateFolder_(CONFIG.EXPORT_FOLDER_NAME);
+  return folder.createFile(fileName, csvText, MimeType.CSV);
+}
+
+function showFileLinkDialog_(title, file) {
+  const html = HtmlService.createHtmlOutput(
+    '<div style="font-family:Arial,sans-serif;padding:8px;line-height:1.5;">' +
+    '<p style="margin:0 0 10px 0;">Saved to Google Drive folder <b>' + CONFIG.EXPORT_FOLDER_NAME + '</b>:</p>' +
+    '<p style="margin:0 0 14px 0;"><a href="' + file.getUrl() + '" target="_blank" ' +
+    'style="display:inline-block;padding:8px 14px;background:#0f172a;color:#fff;text-decoration:none;border-radius:6px;font-weight:bold;">' +
+    'Open ' + file.getName() + '</a></p>' +
+    '</div>'
+  ).setWidth(420).setHeight(130);
+  SpreadsheetApp.getUi().showModalDialog(html, title);
+}
