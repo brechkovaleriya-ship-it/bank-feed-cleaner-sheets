@@ -2,7 +2,7 @@
 
 A self-contained Google Sheets + Google Apps Script workbook for cleaning, categorizing, and duplicate-checking raw bank and credit card CSV exports using plain, editable rules.
 
-Everything runs inside your own Google Drive—no external servers, third-party APIs, or AI calls.
+Everything runs inside your own Google Drive—no external servers or third-party APIs.
 
 ---
 
