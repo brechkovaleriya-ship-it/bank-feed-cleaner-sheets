@@ -22,8 +22,7 @@ const CONFIG = {
   SHEET_RULES: '03_Rules_Table',
   SHEET_CLEAN: '04_Cleaned_Feed',
   SHEET_AMA: '05_Ask_My_Accountant',
-  SHEET_SUMMARY: '06_Monthly_Summary',
-  FORMULA_ROWS: 200
+  SHEET_SUMMARY: '06_Monthly_Summary'
 };
 
 /**
@@ -36,7 +35,7 @@ function onOpen() {
     .addSeparator()
     .addItem('2. Auto-Map / Normalize Imported Bank CSV', 'normalizeImportedBankCsv')
     .addItem('3. Add Rule from Selected Row', 'addRuleFromSelectedRow')
-    .addItem('4. Expand Formulas to Match Raw Rows', 'refreshCleanedFormulas')
+    .addItem('4. Rebuild Dynamic Cleaning Formulas', 'refreshCleanedFormulas')
     .addSeparator()
     .addItem('5. Export Clean QBO/Xero CSV to Drive', 'exportCleanCsv')
     .addItem('6. Export "Ask My Accountant" CSV to Drive', 'exportAskMyAccountantCsv')
@@ -142,9 +141,9 @@ function buildStartHere_(sh) {
     ['Tab / Step', 'How It Works'],
     ['1. 02_Raw_Bank_CSV (Blue)', 'Import or paste ANY raw bank/card CSV (File -> Import -> Replace current sheet). If your bank uses different columns or split Debit/Credit columns (Chase, Amex, Capital One, BofA, etc.), click Bank Cleaner -> Auto-Map / Normalize Imported Bank CSV.'],
     ['2. 03_Rules_Table (Teal)', 'Maintain your keyword-to-COA rules (supports pipe-separated OR terms like AMZN|AMAZON). Top-to-bottom priority—first matching rule wins.'],
-    ['3. 04_Cleaned_Feed (Gray)', 'Live Google Sheets formulas strip noisy prefixes, assign Clean Payee + COA Code + Category, and flag Same-Date + Same-Amount possible duplicates automatically.'],
+    ['3. 04_Cleaned_Feed (Gray)', 'Single-cell BYROW/ARRAYFORMULA engine (no row cap!) strips bank prefixes, store numbers (#0514), and trailing city/state, assigns Clean Payee + COA Code + Category, and flags Same-Date + Same-Amount possible duplicates automatically.'],
     ['4. 05_Ask_My_Accountant (Amber)', 'Auto-filtered list of the 10–15% of transactions that did not match any rule yet. Select any row and use Bank Cleaner -> Add Rule from Selected Row to teach it permanently.'],
-    ['5. 06_Monthly_Summary (Green)', 'Live KPI dashboard (Inflows, Outflows, Net Cash Flow, Auto-Categorized %, Duplicates) + QUERY summary grouped by COA Code.'],
+    ['5. 06_Monthly_Summary (Green)', 'Month-filterable KPI dashboard (Operating Inflows, Outflows & Net Cash Flow with 1xxx Owner/Internal Transfers separated on their own line, Auto-Categorized %, Duplicates, row-processing check) + QUERY summary grouped by COA Code.'],
     ['6. 1-Click Exports (Top Menu)', 'Use the "Bank Cleaner" menu to export a QBO/Xero-ready CSV, an "Ask My Accountant" CSV, or a formatted Monthly Summary PDF straight to Google Drive.']
   ];
 
@@ -210,7 +209,8 @@ function buildRulesSheet_(sh) {
     ['STRIPE TRANSFER|CLIENT WIRE|PAYPAL TRANSFER', 'Client & Sales Deposit', '4000', 'Client & Sales Revenue'],
     ['OWNER TRANSFER|TRANSFER TO SAVINGS', 'Internal Bank Transfer', '1090', 'Owner / Internal Transfer'],
     ['AMZN|AMAZON', 'Amazon', '6110', 'Office & Supplies'],
-    ['OFFICE DEPOT|STAPLES', 'Office Depot', '6110', 'Office & Supplies'],
+    ['OFFICE DEPOT', 'Office Depot', '6110', 'Office & Supplies'],
+    ['STAPLES', 'Staples', '6110', 'Office & Supplies'],
     ['GOOGLE \\*WORKSPACE|ADOBE|QUICKBOOKS|INTUIT|SLACK|NOTION', 'Software Subscription', '6210', 'Software & Subscriptions'],
     ['GUSTO', 'Gusto Payroll', '6300', 'Payroll & Wages'],
     ['FACEBK|FACEBOOK|META ADS|GOOGLE ADS', 'Meta / Paid Ads', '6420', 'Advertising & Marketing'],
@@ -248,7 +248,7 @@ function buildCleanedFeedSheet_(sh) {
     .setBackground('#334155').setFontColor('#ffffff').setFontWeight('bold');
   sh.setFrozenRows(1);
 
-  writeCleanedFormulas_(sh, CONFIG.FORMULA_ROWS);
+  writeCleanedFormulas_(sh);
 
   sh.setColumnWidth(1, 105);
   sh.setColumnWidth(2, 330);
@@ -260,9 +260,9 @@ function buildCleanedFeedSheet_(sh) {
   sh.setColumnWidth(8, 150);
   sh.setColumnWidth(9, 165);
 
-  // Conditional formatting for Ask My Accountant + Possible Duplicates
-  const statusRange = sh.getRange(2, 8, CONFIG.FORMULA_ROWS, 1);
-  const dupRange = sh.getRange(2, 9, CONFIG.FORMULA_ROWS, 1);
+  // Open-range conditional formatting for Ask My Accountant + Possible Duplicates (no 200-row cap)
+  const statusRange = sh.getRange('H2:H');
+  const dupRange = sh.getRange('I2:I');
 
   const ruleAuto = SpreadsheetApp.newConditionalFormatRule()
     .whenTextEqualTo('Auto-Categorized')
@@ -282,47 +282,53 @@ function buildCleanedFeedSheet_(sh) {
   sh.setConditionalFormatRules([ruleAuto, ruleAma, ruleDup]);
 }
 
-function writeCleanedFormulas_(sh, rowCount) {
+function writeCleanedFormulas_(sh) {
   const rawName = "'" + CONFIG.SHEET_RAW + "'";
   const rulesName = "'" + CONFIG.SHEET_RULES + "'";
 
-  // Pull raw rows via open-range FILTER in A2 so right-click -> Delete Row / Insert Row
-  // in 02_Raw_Bank_CSV NEVER causes #REF! errors.
-  sh.getRange(2, 1, rowCount, 4).clearContent();
+  // Clear any old per-row formulas so single-cell dynamic arrays spill cleanly with zero row cap
+  if (sh.getMaxRows() > 1) {
+    sh.getRange(2, 1, sh.getMaxRows() - 1, 9).clearContent();
+  }
+
+  // Pull all raw rows dynamically via open-range FILTER (inserting/deleting raw rows never causes #REF!)
   sh.getRange('A2').setFormula(
     '=IFERROR(FILTER(' + rawName + '!A2:D,' + rawName + '!A2:A<>""),{"","","",""})'
   );
 
-  const formulas = [];
-  for (let i = 0; i < rowCount; i++) {
-    const r = i + 2;
+  // Fallback payee regex: strips noisy bank prefixes, *refs, store codes (#0514), and trailing city/state
+  const stateList = 'AL|AK|AZ|AR|CA|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY';
+  const multiCity = 'SAN|LOS|LAS|NEW|FORT|FT|ST|SAINT|SANTA|MENLO|PALM|EL|GRAND|SALT|KANSAS|OKLAHOMA|BATON|LITTLE|DES|COLORADO';
+  const coCities = 'DENVER|BOULDER|AURORA|LAKEWOOD|COLORADO SPRINGS|FORT COLLINS|GOLDEN|ARVADA|WESTMINSTER|CENTENNIAL';
+  const cityStateRegex =
+    '(?i)\\s+(?:(?:(?:' + multiCity + ')\\s+)?[A-Z]{3,}\\s+(?:' + stateList + ')|(?:' + coCities + ')\\s+CO)$';
 
-    // Clean Payee: matches top-down regex rule first; otherwise strips bank prefixes cleanly
-    const fPayee =
-      '=IF(B' + r + '="","",IFERROR(' +
-        'INDEX(FILTER(' + rulesName + '!$B$2:$B,' + rulesName + '!$A$2:$A<>"",ARRAYFORMULA(REGEXMATCH(UPPER(B' + r + '),UPPER(' + rulesName + '!$A$2:$A)))),1),' +
-        'PROPER(TRIM(REGEXREPLACE(REGEXREPLACE(B' + r + ',"(?i)^(POS DEBIT|ACH DEBIT|ACH CREDIT|CHECKCARD \\d+|DEBIT CARD PURCHASE|SQ \\*|TST \\*)\\s*",""),"\\*.*$","")))))';
+  const fPayee =
+    '=BYROW(B2:B,LAMBDA(m,IF(m="","",IFERROR(' +
+      'INDEX(FILTER(' + rulesName + '!$B$2:$B,' + rulesName + '!$A$2:$A<>"",ARRAYFORMULA(REGEXMATCH(UPPER(m),UPPER(' + rulesName + '!$A$2:$A)))),1),' +
+      'PROPER(TRIM(REGEXREPLACE(REGEXREPLACE(REGEXREPLACE(REGEXREPLACE(m,' +
+        '"(?i)^(POS DEBIT|ACH DEBIT|ACH CREDIT|CHECKCARD \\d+|DEBIT CARD PURCHASE|SQ \\*|TST \\*)\\s*",""),' +
+        '"\\*.*$",""),' +
+        '"\\s*#\\d+.*$",""),' +
+        '"' + cityStateRegex + '","")))))))';
 
-    const fCoa =
-      '=IF(B' + r + '="","",IFERROR(' +
-        'INDEX(FILTER(' + rulesName + '!$C$2:$C,' + rulesName + '!$A$2:$A<>"",ARRAYFORMULA(REGEXMATCH(UPPER(B' + r + '),UPPER(' + rulesName + '!$A$2:$A)))),1),' +
-        '"9999"))';
+  const fCoa =
+    '=BYROW(B2:B,LAMBDA(m,IF(m="","",IFERROR(' +
+      'INDEX(FILTER(' + rulesName + '!$C$2:$C,' + rulesName + '!$A$2:$A<>"",ARRAYFORMULA(REGEXMATCH(UPPER(m),UPPER(' + rulesName + '!$A$2:$A)))),1),' +
+      '"9999"))))';
 
-    const fCat =
-      '=IF(B' + r + '="","",IFERROR(' +
-        'INDEX(FILTER(' + rulesName + '!$D$2:$D,' + rulesName + '!$A$2:$A<>"",ARRAYFORMULA(REGEXMATCH(UPPER(B' + r + '),UPPER(' + rulesName + '!$A$2:$A)))),1),' +
-        '"Ask My Accountant"))';
+  const fCat =
+    '=BYROW(B2:B,LAMBDA(m,IF(m="","",IFERROR(' +
+      'INDEX(FILTER(' + rulesName + '!$D$2:$D,' + rulesName + '!$A$2:$A<>"",ARRAYFORMULA(REGEXMATCH(UPPER(m),UPPER(' + rulesName + '!$A$2:$A)))),1),' +
+      '"Ask My Accountant"))))';
 
-    const fStatus = '=IF(B' + r + '="","",IF(F' + r + '="9999","Ask My Accountant","Auto-Categorized"))';
-    const fDup    = '=IF(B' + r + '="","",IF(COUNTIFS($A$2:$A,A' + r + ',$C$2:$C,C' + r + ')>1,"POSSIBLE DUPLICATE","OK"))';
+  const fStatus = '=ARRAYFORMULA(IF(B2:B="","",IF(F2:F="9999","Ask My Accountant","Auto-Categorized")))';
+  const fDup = '=ARRAYFORMULA(IF(B2:B="","",IF(COUNTIFS(A2:A,A2:A,C2:C,C2:C)>1,"POSSIBLE DUPLICATE","OK")))';
 
-    formulas.push([fPayee, fCoa, fCat, fStatus, fDup]);
-  }
-
-  sh.getRange(2, 5, rowCount, 5).setFormulas(formulas);
-  sh.getRange(2, 1, rowCount, 1).setNumberFormat('yyyy-mm-dd');
-  sh.getRange(2, 3, rowCount, 1).setNumberFormat('$#,##0.00;($#,##0.00);"-"');
-  sh.getRange(2, 6, rowCount, 1).setNumberFormat('@');
+  sh.getRange('E2:I2').setFormulas([[fPayee, fCoa, fCat, fStatus, fDup]]);
+  sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd');
+  sh.getRange('C2:C').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+  sh.getRange('F2:F').setNumberFormat('@');
 }
 
 function buildAskMyAccountantSheet_(sh) {
@@ -338,8 +344,8 @@ function buildAskMyAccountantSheet_(sh) {
     '}, ' + cleanName + '!H2:H="Ask My Accountant"), {"All transactions categorized!","","","","","","",""})';
 
   sh.getRange('A2').setFormula(filterFormula);
-  sh.getRange('A2:A200').setNumberFormat('yyyy-mm-dd');
-  sh.getRange('C2:C200').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+  sh.getRange('A2:A').setNumberFormat('yyyy-mm-dd');
+  sh.getRange('C2:C').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
 
   sh.setColumnWidth(1, 105);
   sh.setColumnWidth(2, 340);
@@ -353,6 +359,7 @@ function buildAskMyAccountantSheet_(sh) {
 
 function buildMonthlySummarySheet_(sh) {
   sh.setHiddenGridlines(true);
+  const rawName = "'" + CONFIG.SHEET_RAW + "'";
   const cleanName = "'" + CONFIG.SHEET_CLEAN + "'";
 
   sh.getRange('B2:F2').merge()
@@ -361,58 +368,145 @@ function buildMonthlySummarySheet_(sh) {
     .setBackground('#0f172a').setVerticalAlignment('middle');
   sh.setRowHeight(2, 42);
 
-  // KPI Cards Row
-  const kpiLabels = [['Total Inflows', 'Total Outflows', 'Net Cash Flow', 'Auto-Categorized %', 'Duplicate Alerts']];
+  // Hidden helper column H feeds the dynamic Month dropdown ("All Months" + unique YYYY-MM values)
+  sh.getRange('H1').setValue('_Month_Choices');
+  sh.getRange('H2').setFormula(
+    '={"All Months";IFERROR(SORT(UNIQUE(FILTER(TEXT(' + cleanName + '!A2:A,"yyyy-mm"),' + cleanName + '!A2:A<>"")),1,FALSE))}'
+  );
+  sh.hideColumns(8);
+
+  // Row 3: Month Filter dropdown + Row Processing Health Check
+  sh.getRange('B3').setValue('Report Period:')
+    .setFontWeight('bold').setFontColor('#0f172a').setBackground('#f1f5f9').setVerticalAlignment('middle');
+  const monthCell = sh.getRange('C3');
+  monthCell.setValue('All Months')
+    .setFontWeight('bold').setFontColor('#0f766e').setBackground('#ecfdf5')
+    .setHorizontalAlignment('center').setVerticalAlignment('middle')
+    .setBorder(true, true, true, true, true, true, '#0d9488', SpreadsheetApp.BorderStyle.SOLID);
+  const monthRule = SpreadsheetApp.newDataValidation()
+    .requireValueInRange(sh.getRange('H2:H'), true)
+    .setAllowInvalid(false)
+    .build();
+  monthCell.setDataValidation(monthRule);
+
+  sh.getRange('D3').setValue('Row Coverage:')
+    .setFontWeight('bold').setFontColor('#475569').setBackground('#f1f5f9')
+    .setHorizontalAlignment('right').setVerticalAlignment('middle');
+  const coverageCell = sh.getRange('E3:F3').merge();
+  coverageCell.setFormula(
+    '=IF(COUNTA(' + rawName + '!A2:A)>COUNTA(' + cleanName + '!H2:H),' +
+    '"WARNING: "&(COUNTA(' + rawName + '!A2:A)-COUNTA(' + cleanName + '!H2:H))&" rows not processed",' +
+    '"All "&COUNTA(' + cleanName + '!H2:H)&" rows processed")'
+  );
+  coverageCell.setFontWeight('bold').setFontSize(10).setHorizontalAlignment('center').setVerticalAlignment('middle')
+    .setBackground('#dcfce7').setFontColor('#166534');
+  sh.setRowHeight(3, 28);
+
+  const monthCond = 'TEXT(' + cleanName + '!A2:A,"yyyy-mm")=$C$3';
+  const sumFiltered = function (extraConds) {
+    const allConds = [cleanName + '!B2:B<>""'].concat(extraConds);
+    const monConds = allConds.concat([monthCond]);
+    return (
+      '=IF($C$3="All Months",' +
+      'IFERROR(SUM(FILTER(' + cleanName + '!C2:C,' + allConds.join(',') + ')),0),' +
+      'IFERROR(SUM(FILTER(' + cleanName + '!C2:C,' + monConds.join(',') + ')),0))'
+    );
+  };
+  const countFiltered = function (extraConds) {
+    const allConds = [cleanName + '!B2:B<>""'].concat(extraConds);
+    const monConds = allConds.concat([monthCond]);
+    return (
+      '=IF($C$3="All Months",' +
+      'IFERROR(ROWS(FILTER(' + cleanName + '!B2:B,' + allConds.join(',') + ')),0),' +
+      'IFERROR(ROWS(FILTER(' + cleanName + '!B2:B,' + monConds.join(',') + ')),0))'
+    );
+  };
+
+  // KPI Cards Row (Operating Cash Flow excludes 1xxx Owner/Internal Transfers!)
+  const kpiLabels = [[
+    'Operating Inflows',
+    'Operating Outflows',
+    'Operating Net Cash Flow',
+    'Auto-Categorized %',
+    'Duplicate Alerts'
+  ]];
   const kpiFormulas = [[
-    '=SUMIFS(' + cleanName + '!C2:C,' + cleanName + '!C2:C,">0")',
-    '=SUMIFS(' + cleanName + '!C2:C,' + cleanName + '!C2:C,"<0")',
-    '=SUM(' + cleanName + '!C2:C)',
-    '=IFERROR(COUNTIF(' + cleanName + '!H2:H,"Auto-Categorized")/(COUNTIF(' + cleanName + '!H2:H,"Auto-Categorized")+COUNTIF(' + cleanName + '!H2:H,"Ask My Accountant")),0)',
-    '=COUNTIF(' + cleanName + '!I2:I,"POSSIBLE DUPLICATE")'
+    sumFiltered([cleanName + '!C2:C>0', 'LEFT(' + cleanName + '!F2:F,1)<>"1"']),
+    sumFiltered([cleanName + '!C2:C<0', 'LEFT(' + cleanName + '!F2:F,1)<>"1"']),
+    '=B6+C6',
+    '=IFERROR(' +
+      '(' + countFiltered([cleanName + '!H2:H="Auto-Categorized"']).slice(1) + ')/' +
+      '(' + countFiltered([]).slice(1) + '),0)',
+    countFiltered([cleanName + '!I2:I="POSSIBLE DUPLICATE"'])
   ]];
 
-  sh.getRange('B4:F4').setValues(kpiLabels)
+  sh.getRange('B5:F5').setValues(kpiLabels)
     .setBackground('#e2e8f0').setFontWeight('bold').setFontSize(10).setHorizontalAlignment('center');
-  sh.getRange('B5:F5').setFormulas(kpiFormulas)
+  sh.getRange('B6:F6').setFormulas(kpiFormulas)
     .setBackground('#f8fafc').setFontWeight('bold').setFontSize(15).setHorizontalAlignment('center');
-  sh.setRowHeight(5, 36);
+  sh.setRowHeight(6, 36);
 
-  sh.getRange('B5:D5').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
-  sh.getRange('E5').setNumberFormat('0.0%');
-  sh.getRange('F5').setNumberFormat('0');
-  sh.getRange('B4:F5').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
+  sh.getRange('B6:D6').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+  sh.getRange('E6').setNumberFormat('0.0%');
+  sh.getRange('F6').setNumberFormat('0');
+  sh.getRange('B5:F6').setBorder(true, true, true, true, true, true, '#cbd5e1', SpreadsheetApp.BorderStyle.SOLID);
 
-  // Ask My Accountant callout bar
-  sh.getRange('B7:C7').merge().setValue('Uncategorized ("Ask My Accountant") Count & Total:')
-    .setFontWeight('bold').setBackground('#fef3c7').setFontColor('#92400e');
-  sh.getRange('D7').setFormula('=COUNTIF(' + cleanName + '!H2:H,"Ask My Accountant")&" txns"')
-    .setFontWeight('bold').setBackground('#fef3c7').setFontColor('#92400e').setHorizontalAlignment('center');
-  sh.getRange('E7:F7').merge()
-    .setFormula('=SUMIFS(' + cleanName + '!C2:C,' + cleanName + '!H2:H,"Ask My Accountant")')
+  // Row 8: Owner / Internal Transfers (1xxx) separated clearly from Operating Net Cash Flow
+  sh.getRange('B8:C8').merge().setValue('Owner / Internal Transfers (1xxx — excluded from Operating Cash Flow):')
+    .setFontWeight('bold').setBackground('#e0f2fe').setFontColor('#075985').setVerticalAlignment('middle');
+  sh.getRange('D8').setFormula(
+    '=' + countFiltered(['LEFT(' + cleanName + '!F2:F,1)="1"']).slice(1) + '&" txns"'
+  ).setFontWeight('bold').setBackground('#e0f2fe').setFontColor('#075985').setHorizontalAlignment('center').setVerticalAlignment('middle');
+  sh.getRange('E8:F8').merge()
+    .setFormula(sumFiltered(['LEFT(' + cleanName + '!F2:F,1)="1"']))
     .setNumberFormat('$#,##0.00;($#,##0.00);"-"')
-    .setFontWeight('bold').setBackground('#fef3c7').setFontColor('#92400e').setHorizontalAlignment('center');
-  sh.setRowHeight(7, 28);
+    .setFontWeight('bold').setBackground('#e0f2fe').setFontColor('#075985').setHorizontalAlignment('center').setVerticalAlignment('middle');
+  sh.setRowHeight(8, 28);
 
-  // Category Breakdown via QUERY
-  sh.getRange('B9:F9').merge().setValue('Breakdown by Chart of Accounts (COA)')
-    .setFontSize(12).setFontWeight('bold').setFontColor('#0f172a').setBackground('#e2e8f0');
+  // Row 9: Ask My Accountant callout bar (filtered by selected Month)
+  sh.getRange('B9:C9').merge().setValue('Uncategorized ("Ask My Accountant") Count & Total:')
+    .setFontWeight('bold').setBackground('#fef3c7').setFontColor('#92400e').setVerticalAlignment('middle');
+  sh.getRange('D9').setFormula(
+    '=' + countFiltered([cleanName + '!H2:H="Ask My Accountant"']).slice(1) + '&" txns"'
+  ).setFontWeight('bold').setBackground('#fef3c7').setFontColor('#92400e').setHorizontalAlignment('center').setVerticalAlignment('middle');
+  sh.getRange('E9:F9').merge()
+    .setFormula(sumFiltered([cleanName + '!H2:H="Ask My Accountant"']))
+    .setNumberFormat('$#,##0.00;($#,##0.00);"-"')
+    .setFontWeight('bold').setBackground('#fef3c7').setFontColor('#92400e').setHorizontalAlignment('center').setVerticalAlignment('middle');
   sh.setRowHeight(9, 28);
 
-  const queryFormula =
-    '=IFERROR(QUERY(FILTER(' + cleanName + '!A2:I,' + cleanName + '!B2:B<>""), ' +
-    '"select Col6, Col7, count(Col3), sum(Col3) group by Col6, Col7 order by Col6 ' +
-    'label Col6 \'COA Code\', Col7 \'Category\', count(Col3) \'Transactions\', sum(Col3) \'Net Amount\'" , 0), "No transactions yet")';
+  // Conditional formatting warning if any rows are ever unprocessed
+  const warnRule = SpreadsheetApp.newConditionalFormatRule()
+    .whenTextContains('WARNING')
+    .setBackground('#fee2e2').setFontColor('#991b1b').setBold(true)
+    .setRanges([sh.getRange('E3:F3')]).build();
+  sh.setConditionalFormatRules([warnRule]);
 
-  sh.getRange('B10').setFormula(queryFormula);
-  sh.getRange('B10:E10').setFontWeight('bold').setBackground('#1e293b').setFontColor('#ffffff');
-  sh.getRange('E11:E40').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+  // Row 11: Category Breakdown via Month-Filtered QUERY
+  sh.getRange('B11:F11').merge().setFormula(
+    '="Breakdown by Chart of Accounts (COA) — "&$C$3'
+  ).setFontSize(12).setFontWeight('bold').setFontColor('#0f172a').setBackground('#e2e8f0').setVerticalAlignment('middle');
+  sh.setRowHeight(11, 28);
+
+  const queryClause =
+    '"select Col6, Col7, count(Col3), sum(Col3) group by Col6, Col7 order by Col6 ' +
+    'label Col6 \'COA Code\', Col7 \'Category\', count(Col3) \'Transactions\', sum(Col3) \'Net Amount\'"';
+  const queryFormula =
+    '=IFERROR(QUERY(IF($C$3="All Months",' +
+      'FILTER(' + cleanName + '!A2:I,' + cleanName + '!B2:B<>""),' +
+      'FILTER(' + cleanName + '!A2:I,' + cleanName + '!B2:B<>"",' + monthCond + ')),' +
+      queryClause + ', 0), "No transactions for selected period")';
+
+  sh.getRange('B12').setFormula(queryFormula);
+  sh.getRange('B12:E12').setFontWeight('bold').setBackground('#1e293b').setFontColor('#ffffff');
+  sh.getRange('E13:E60').setNumberFormat('$#,##0.00;($#,##0.00);"-"');
 
   sh.setColumnWidth(1, 28);
-  sh.setColumnWidth(2, 130);
+  sh.setColumnWidth(2, 165);
   sh.setColumnWidth(3, 240);
-  sh.setColumnWidth(4, 145);
-  sh.setColumnWidth(5, 160);
-  sh.setColumnWidth(6, 150);
+  sh.setColumnWidth(4, 175);
+  sh.setColumnWidth(5, 165);
+  sh.setColumnWidth(6, 155);
 }
 
 /* ==========================================================================
@@ -455,9 +549,9 @@ function normalizeImportedBankCsv() {
   rawSh.setColumnWidth(3, 125);
   rawSh.setColumnWidth(4, 165);
 
-  // Automatically expand 04_Cleaned_Feed formulas if imported CSV exceeds default rows
-  if (result.rows.length + 25 > CONFIG.FORMULA_ROWS) {
-    writeCleanedFormulas_(cleanSh, result.rows.length + 25);
+  // Ensure 04_Cleaned_Feed has plenty of physical rows for dynamic array spillover
+  if (cleanSh && result.rows.length + 25 > cleanSh.getMaxRows()) {
+    cleanSh.insertRowsAfter(cleanSh.getMaxRows(), (result.rows.length + 25) - cleanSh.getMaxRows());
   }
   SpreadsheetApp.flush();
 
@@ -637,15 +731,19 @@ function parseCurrencyNumber_(val) {
 }
 
 /**
- * Expands formula rows in 04_Cleaned_Feed if the user pastes more than 200 raw rows.
+ * Rebuilds the single-cell BYROW/ARRAYFORMULA engine in 04_Cleaned_Feed
+ * (covers all raw rows automatically with no row cap).
  */
 function refreshCleanedFormulas() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const rawSh = ss.getSheetByName(CONFIG.SHEET_RAW);
   const cleanSh = ss.getSheetByName(CONFIG.SHEET_CLEAN);
-  const neededRows = Math.max(CONFIG.FORMULA_ROWS, rawSh.getLastRow() + 25);
-  writeCleanedFormulas_(cleanSh, neededRows);
-  SpreadsheetApp.getUi().alert('Formulas refreshed for ' + neededRows + ' rows in ' + CONFIG.SHEET_CLEAN + '.');
+  const neededRows = rawSh.getLastRow() + 25;
+  if (neededRows > cleanSh.getMaxRows()) {
+    cleanSh.insertRowsAfter(cleanSh.getMaxRows(), neededRows - cleanSh.getMaxRows());
+  }
+  writeCleanedFormulas_(cleanSh);
+  SpreadsheetApp.getUi().alert('Dynamic cleaning formulas rebuilt in ' + CONFIG.SHEET_CLEAN + ' (all rows covered automatically).');
 }
 
 /**
