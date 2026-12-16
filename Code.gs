@@ -1,8 +1,8 @@
 /**
  * ============================================================================
- * PROJECT 1: "No-AI" Bank Feed Cleaner, Auto-Categorizer & Duplicate Catcher
+ * PROJECT 1: Bank Feed Cleaner, Auto-Categorizer & Duplicate Catcher
  * ============================================================================
- * 100% Native Google Sheets + Apps Script ($0/mo, zero paid add-ons, zero AI).
+ * Self-contained Google Sheets + Apps Script workbook (runs 100% in Drive).
  *
  * HOW TO SET UP (30 SECONDS):
  * 1. Create a blank Google Sheet in Google Drive.
@@ -34,12 +34,13 @@ function onOpen() {
     .createMenu('Bank Cleaner')
     .addItem('1. Initialize / Reset Sample Workbook', 'setupWorkbook')
     .addSeparator()
-    .addItem('2. Add Rule from Selected Row', 'addRuleFromSelectedRow')
-    .addItem('3. Expand Formulas to Match Raw Rows', 'refreshCleanedFormulas')
+    .addItem('2. Auto-Map / Normalize Imported Bank CSV', 'normalizeImportedBankCsv')
+    .addItem('3. Add Rule from Selected Row', 'addRuleFromSelectedRow')
+    .addItem('4. Expand Formulas to Match Raw Rows', 'refreshCleanedFormulas')
     .addSeparator()
-    .addItem('4. Export Clean QBO/Xero CSV to Drive', 'exportCleanCsv')
-    .addItem('5. Export "Ask My Accountant" CSV to Drive', 'exportAskMyAccountantCsv')
-    .addItem('6. Export Monthly Summary PDF to Drive', 'exportSummaryPdf')
+    .addItem('5. Export Clean QBO/Xero CSV to Drive', 'exportCleanCsv')
+    .addItem('6. Export "Ask My Accountant" CSV to Drive', 'exportAskMyAccountantCsv')
+    .addItem('7. Export Monthly Summary PDF to Drive', 'exportSummaryPdf')
     .addToUi();
 }
 
@@ -132,14 +133,14 @@ function buildStartHere_(sh) {
   sh.setRowHeight(2, 46);
 
   sh.getRange('B3:C3').merge()
-    .setValue('100% deterministic Google Sheets + Apps Script workflow — zero AI guesswork, $0/month ongoing cost.')
+    .setValue('Deterministic Google Sheets + Apps Script workflow — runs 100% inside your own Google Drive.')
     .setFontSize(10.5).setFontColor('#cbd5e1').setBackground('#1e293b')
     .setVerticalAlignment('middle');
   sh.setRowHeight(3, 28);
 
   const steps = [
     ['Tab / Step', 'How It Works'],
-    ['1. 02_Raw_Bank_CSV (Blue)', 'Paste raw bank or credit card CSV rows (Date, Raw_Memo, Amount, Source_Account). Messy prefixes like POS DEBIT, ACH DEBIT, SQ *, and random store codes are handled automatically.'],
+    ['1. 02_Raw_Bank_CSV (Blue)', 'Import or paste ANY raw bank/card CSV (File -> Import -> Replace current sheet). If your bank uses different columns or split Debit/Credit columns (Chase, Amex, Capital One, BofA, etc.), click Bank Cleaner -> Auto-Map / Normalize Imported Bank CSV.'],
     ['2. 03_Rules_Table (Teal)', 'Maintain your keyword-to-COA rules (supports pipe-separated OR terms like AMZN|AMAZON). Top-to-bottom priority—first matching rule wins.'],
     ['3. 04_Cleaned_Feed (Gray)', 'Live Google Sheets formulas strip noisy prefixes, assign Clean Payee + COA Code + Category, and flag Same-Date + Same-Amount possible duplicates automatically.'],
     ['4. 05_Ask_My_Accountant (Amber)', 'Auto-filtered list of the 10–15% of transactions that did not match any rule yet. Select any row and use Bank Cleaner -> Add Rule from Selected Row to teach it permanently.'],
@@ -417,6 +418,223 @@ function buildMonthlySummarySheet_(sh) {
 /* ==========================================================================
  * INTERACTIVE MENU ACTIONS
  * ========================================================================== */
+
+/**
+ * Auto-detects columns from ANY imported bank/card CSV in 02_Raw_Bank_CSV
+ * (Chase, Amex, Capital One, Bank of America, Mercury, split Debit/Credit
+ * columns, extra columns, or bank header preambles) and normalizes it into
+ * the standard 4-column schema: Date | Raw_Memo | Amount | Source_Account.
+ */
+function normalizeImportedBankCsv() {
+  const ui = SpreadsheetApp.getUi();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const rawSh = ss.getSheetByName(CONFIG.SHEET_RAW);
+  const cleanSh = ss.getSheetByName(CONFIG.SHEET_CLEAN);
+
+  const rawValues = rawSh.getDataRange().getValues();
+  const result = normalizeBankRows_(rawValues);
+
+  if (!result.ok) {
+    ui.alert('Could not auto-map CSV columns:\n\n' + result.error);
+    return;
+  }
+
+  rawSh.clear();
+  rawSh.getRange(1, 1, 1, 4).setValues([['Date', 'Raw_Memo', 'Amount', 'Source_Account']])
+    .setBackground('#1d4ed8').setFontColor('#ffffff').setFontWeight('bold');
+
+  if (result.rows.length > 0) {
+    rawSh.getRange(2, 1, result.rows.length, 4).setValues(result.rows);
+    rawSh.getRange(2, 1, result.rows.length, 1).setNumberFormat('yyyy-mm-dd');
+    rawSh.getRange(2, 3, result.rows.length, 1).setNumberFormat('$#,##0.00;($#,##0.00);"-"');
+  }
+
+  rawSh.setFrozenRows(1);
+  rawSh.setColumnWidth(1, 115);
+  rawSh.setColumnWidth(2, 420);
+  rawSh.setColumnWidth(3, 125);
+  rawSh.setColumnWidth(4, 165);
+
+  // Automatically expand 04_Cleaned_Feed formulas if imported CSV exceeds default rows
+  if (result.rows.length + 25 > CONFIG.FORMULA_ROWS) {
+    writeCleanedFormulas_(cleanSh, result.rows.length + 25);
+  }
+  SpreadsheetApp.flush();
+
+  ui.alert(
+    'Bank CSV Normalized (' + result.rows.length + ' rows)!\n\n' +
+    'Detected mapping:\n' +
+    '• Date: ' + result.mapping.dateHeader + '\n' +
+    '• Memo: ' + result.mapping.memoHeader + '\n' +
+    '• Amount: ' + result.mapping.amountHeader + '\n' +
+    '• Account: ' + result.mapping.accountHeader + '\n\n' +
+    'Switch to "04_Cleaned_Feed" or "06_Monthly_Summary" to review.'
+  );
+}
+
+/**
+ * Pure, testable CSV normalizer that handles varied bank headers, preamble
+ * summary lines, split Debit/Credit columns, and accounting currency formats.
+ */
+function normalizeBankRows_(rawValues) {
+  if (!rawValues || rawValues.length < 2) {
+    return { ok: false, error: '02_Raw_Bank_CSV has fewer than 2 rows.' };
+  }
+
+  const DATE_ALIASES = [
+    'date', 'posting date', 'post date', 'transaction date', 'trans date',
+    'txn date', 'value date', 'settlement date', 'entry date', 'effective date'
+  ];
+  const MEMO_ALIASES = [
+    'raw memo', 'description', 'transaction description', 'original description',
+    'memo', 'merchant', 'merchant name', 'payee', 'payee name', 'name',
+    'narrative', 'transaction', 'details'
+  ];
+  const AMOUNT_ALIASES = [
+    'amount', 'transaction amount', 'amt', 'net amount', 'net', 'amount usd'
+  ];
+  const DEBIT_ALIASES = [
+    'debit', 'debits', 'withdrawal', 'withdrawals', 'outflow',
+    'charge', 'charges', 'money out', 'paid out', 'spent', 'debit amount'
+  ];
+  const CREDIT_ALIASES = [
+    'credit', 'credits', 'deposit', 'deposits', 'inflow',
+    'payment', 'payments', 'money in', 'paid in', 'received', 'credit amount'
+  ];
+  const ACCOUNT_ALIASES = [
+    'source account', 'account', 'account name', 'account number',
+    'card no', 'card number', 'card member', 'card', 'source'
+  ];
+
+  // Scan first 10 rows to locate the actual table header row (skips BofA/bank preambles)
+  let headerRowIdx = -1;
+  let colDate = -1, colMemo = -1, colExtraMemo = -1;
+  let colAmount = -1, colDebit = -1, colCredit = -1, colAccount = -1;
+
+  const scanLimit = Math.min(10, rawValues.length);
+  for (let r = 0; r < scanLimit; r++) {
+    const normHeaders = rawValues[r].map(normalizeHeaderKey_);
+    const dIdx = findHeaderIndex_(normHeaders, DATE_ALIASES);
+    const mIdx = findHeaderIndex_(normHeaders, MEMO_ALIASES);
+    const aIdx = findHeaderIndex_(normHeaders, AMOUNT_ALIASES);
+    const dbIdx = findHeaderIndex_(normHeaders, DEBIT_ALIASES);
+    const crIdx = findHeaderIndex_(normHeaders, CREDIT_ALIASES);
+
+    const hasAmount = aIdx !== -1 || (dbIdx !== -1 && crIdx !== -1);
+    if (dIdx !== -1 && mIdx !== -1 && hasAmount) {
+      headerRowIdx = r;
+      colDate = dIdx;
+      colMemo = mIdx;
+      colAmount = aIdx;
+      colDebit = dbIdx;
+      colCredit = crIdx;
+      colAccount = findHeaderIndex_(normHeaders, ACCOUNT_ALIASES);
+
+      // If Description and Memo are both present as separate columns, keep both
+      const explicitMemoIdx = normHeaders.indexOf('memo');
+      if (explicitMemoIdx !== -1 && explicitMemoIdx !== colMemo) {
+        colExtraMemo = explicitMemoIdx;
+      }
+      break;
+    }
+  }
+
+  if (headerRowIdx === -1) {
+    const preview = rawValues[0].map(function (h) { return '"' + String(h || '').trim() + '"'; }).join(', ');
+    return {
+      ok: false,
+      error: 'Expected recognizable Date, Description/Memo, and Amount (or Debit + Credit) headers in the first 10 rows.\nRow 1 headers found: ' + preview
+    };
+  }
+
+  const origHeaders = rawValues[headerRowIdx].map(function (h) { return String(h || '').trim(); });
+  const useSplitDebitCredit = (colAmount === -1) && (colDebit !== -1 && colCredit !== -1);
+  const normalizedRows = [];
+
+  for (let i = headerRowIdx + 1; i < rawValues.length; i++) {
+    const row = rawValues[i];
+    const dateVal = row[colDate];
+    const memoBase = String(row[colMemo] === null || row[colMemo] === undefined ? '' : row[colMemo]).trim();
+    const memoExtra = colExtraMemo !== -1
+      ? String(row[colExtraMemo] === null || row[colExtraMemo] === undefined ? '' : row[colExtraMemo]).trim()
+      : '';
+
+    let fullMemo = memoBase;
+    if (memoExtra && memoBase.toLowerCase().indexOf(memoExtra.toLowerCase()) === -1) {
+      fullMemo = memoBase ? (memoBase + ' - ' + memoExtra) : memoExtra;
+    }
+
+    // Skip blank or summary/footer rows
+    const dateStr = dateVal instanceof Date ? 'DATE' : String(dateVal === null || dateVal === undefined ? '' : dateVal).trim();
+    if (!dateStr || /^(total|beginning balance|ending balance|summary)$/i.test(dateStr) || /^(beginning balance|ending balance|total)/i.test(fullMemo)) {
+      continue;
+    }
+
+    let amountNum = null;
+    if (useSplitDebitCredit) {
+      const db = parseCurrencyNumber_(row[colDebit]);
+      const cr = parseCurrencyNumber_(row[colCredit]);
+      if (db === null && cr === null) continue;
+      amountNum = Math.round(((cr !== null ? Math.abs(cr) : 0) - (db !== null ? Math.abs(db) : 0)) * 100) / 100;
+    } else {
+      amountNum = parseCurrencyNumber_(row[colAmount]);
+      if (amountNum === null) continue;
+    }
+
+    const acctVal = colAccount !== -1
+      ? String(row[colAccount] === null || row[colAccount] === undefined ? '' : row[colAccount]).trim()
+      : '';
+
+    normalizedRows.push([
+      dateVal,
+      fullMemo,
+      amountNum,
+      acctVal || 'Imported Bank CSV'
+    ]);
+  }
+
+  return {
+    ok: true,
+    rows: normalizedRows,
+    mapping: {
+      dateHeader: origHeaders[colDate],
+      memoHeader: colExtraMemo !== -1 ? (origHeaders[colMemo] + ' + ' + origHeaders[colExtraMemo]) : origHeaders[colMemo],
+      amountHeader: useSplitDebitCredit ? (origHeaders[colCredit] + ' - ' + origHeaders[colDebit]) : origHeaders[colAmount],
+      accountHeader: colAccount !== -1 ? origHeaders[colAccount] : '(default: Imported Bank CSV)'
+    }
+  };
+}
+
+function normalizeHeaderKey_(val) {
+  return String(val === null || val === undefined ? '' : val)
+    .trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function findHeaderIndex_(normHeaders, aliases) {
+  for (let a = 0; a < aliases.length; a++) {
+    const idx = normHeaders.indexOf(aliases[a]);
+    if (idx !== -1) return idx;
+  }
+  return -1;
+}
+
+function parseCurrencyNumber_(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') return isNaN(val) ? null : val;
+  let s = String(val).trim();
+  if (!s || s === '-' || s === '—') return null;
+
+  let negative = false;
+  if (/^\(.*\)$/.test(s)) {
+    negative = true;
+    s = s.slice(1, -1).trim();
+  }
+  s = s.replace(/^(USD|US\$|CAD|EUR|GBP|\$|€|£)\s*/i, '').replace(/[\$€£,\s]/g, '');
+  if (!s) return null;
+  const num = Number(s);
+  if (isNaN(num)) return null;
+  return negative ? -Math.abs(num) : num;
+}
 
 /**
  * Expands formula rows in 04_Cleaned_Feed if the user pastes more than 200 raw rows.
