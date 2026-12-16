@@ -49,7 +49,7 @@ Everything runs inside your own Google Drive—no external servers or third-part
 ## 1-Click Custom Menu Actions (`Bank Cleaner`)
 
 * **Auto-Map / Normalize Imported Bank CSV** — Auto-detects `Date`, `Description`/`Memo`, `Amount` (or split `Debit`/`Credit`), and `Account` columns from any raw bank CSV export, handles accounting parentheses `(1,250.00)`, skips bank header preambles, and expands downstream formulas automatically.
-* **Add Rule from Selected Row** — Appends a new keyword/regex rule straight from an uncategorized row and immediately re-categorizes matching transactions.
+* **Add Rule from Selected Row** — Shows a live match preview (match count + up to 6 sample rows with their current category) so you can narrow overly broad patterns (like `AMAZON` vs. `AMAZON WEB SERVICES`) *before* saving anything to `03_Rules_Table`.
 * **Export Clean QBO/Xero CSV to Drive** — Exports populated rows only into your Drive folder `Bank_Cleaner_Exports`.
 * **Export "Ask My Accountant" CSV to Drive** — Exports only uncategorized rows for quick review.
 * **Export Monthly Summary PDF to Drive** — Generates a clean 1-page landscape PDF of `06_Monthly_Summary`.

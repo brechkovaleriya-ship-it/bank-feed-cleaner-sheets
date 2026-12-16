@@ -748,7 +748,7 @@ function refreshCleanedFormulas() {
 
 /**
  * Select any transaction row in 04_Cleaned_Feed or 05_Ask_My_Accountant to
- * append a permanent categorization rule to 03_Rules_Table in seconds.
+ * preview matching transactions and append a permanent rule to 03_Rules_Table.
  */
 function addRuleFromSelectedRow() {
   const ui = SpreadsheetApp.getUi();
@@ -774,18 +774,74 @@ function addRuleFromSelectedRow() {
     return;
   }
 
-  const kwResp = ui.prompt(
-    'Add Categorization Rule (Step 1 of 3)',
-    'Raw Memo: "' + rawMemo + '"\n\nEnter the keyword pattern to match (e.g., MERIDIAN LABS or HOME DEPOT):',
-    ui.ButtonSet.OK_CANCEL
-  );
-  if (kwResp.getSelectedButton() !== ui.Button.OK) return;
-  const keyword = kwResp.getResponseText().trim();
-  if (!keyword) return;
+  const cleanSh = ss.getSheetByName(CONFIG.SHEET_CLEAN);
+  const feedRows = cleanSh ? cleanSh.getDataRange().getDisplayValues() : [];
+
+  // Step 1 + Live Match Preview loop (allows narrowing pattern before saving anything)
+  let keyword = '';
+  while (true) {
+    const kwResp = ui.prompt(
+      'Add Categorization Rule (Step 1 of 3)',
+      'Raw Memo: "' + rawMemo + '"\n\n' +
+      'Enter the keyword/regex pattern to match (e.g., MERIDIAN LABS or AMAZON WEB SERVICES).\n' +
+      'You will see a preview of matching transactions before anything is saved:',
+      ui.ButtonSet.OK_CANCEL
+    );
+    if (kwResp.getSelectedButton() !== ui.Button.OK) return;
+
+    const candidate = kwResp.getResponseText().trim();
+    if (!candidate) return;
+
+    const preview = previewRuleMatches_(candidate, feedRows, 6);
+    if (!preview.ok) {
+      ui.alert('Invalid pattern:\n\n' + preview.error + '\n\nPlease try a simpler keyword or valid regex.');
+      continue;
+    }
+
+    const lines = [];
+    if (preview.totalMatches === 0) {
+      lines.push('Pattern "' + candidate + '" matches 0 transactions in your current feed.');
+    } else {
+      lines.push(
+        'Pattern "' + candidate + '" matches ' + preview.totalMatches + ' transaction(s) ' +
+        '(' + preview.uncategorizedCount + ' currently Ask My Accountant, ' +
+        preview.alreadyCategorizedCount + ' already categorized):'
+      );
+      lines.push('');
+      preview.samples.forEach(function (m) {
+        lines.push('• ' + m.date + ' | ' + m.memo + ' | ' + m.amount + '  [' + m.category + ']');
+      });
+      if (preview.totalMatches > preview.samples.length) {
+        lines.push('...and ' + (preview.totalMatches - preview.samples.length) + ' more.');
+      }
+      if (preview.alreadyCategorizedCount > 0) {
+        lines.push('');
+        lines.push('Note: Rules run top-to-bottom in 03_Rules_Table, so rows already matched by an earlier rule will keep their existing category unless you move this rule above it.');
+      }
+    }
+
+    lines.push('');
+    lines.push('Click YES to keep "' + candidate + '", NO to narrow/edit the pattern, or CANCEL to exit.');
+
+    const confirm = ui.alert(
+      'Preview Matches for "' + candidate + '"',
+      lines.join('\n'),
+      ui.ButtonSet.YES_NO_CANCEL
+    );
+
+    if (confirm === ui.Button.YES) {
+      keyword = candidate;
+      break;
+    } else if (confirm === ui.Button.NO) {
+      continue;
+    } else {
+      return;
+    }
+  }
 
   const payeeResp = ui.prompt(
     'Add Categorization Rule (Step 2 of 3)',
-    'Enter Clean Payee name (leave blank to use "' + suggestedPayee + '"):',
+    'Pattern: "' + keyword + '"\n\nEnter Clean Payee name (leave blank to use "' + suggestedPayee + '"):',
     ui.ButtonSet.OK_CANCEL
   );
   if (payeeResp.getSelectedButton() !== ui.Button.OK) return;
@@ -807,7 +863,52 @@ function addRuleFromSelectedRow() {
   rulesSh.getRange(nextRow, 3).setNumberFormat('@');
   SpreadsheetApp.flush();
 
-  ui.alert('Rule added! All matching transactions across the sheet just updated automatically.');
+  ui.alert('Rule saved for "' + keyword + '"! Matching transactions across the sheet just updated automatically.');
+}
+
+/**
+ * Pure, testable helper that previews transactions matching a candidate rule
+ * pattern against 04_Cleaned_Feed display rows before anything is written.
+ */
+function previewRuleMatches_(pattern, feedDisplayRows, maxSamples) {
+  const limit = maxSamples || 6;
+  let regex;
+  try {
+    regex = new RegExp(pattern, 'i');
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+
+  const matches = [];
+  let uncategorizedCount = 0;
+  let alreadyCategorizedCount = 0;
+
+  for (let i = 1; i < (feedDisplayRows ? feedDisplayRows.length : 0); i++) {
+    const r = feedDisplayRows[i];
+    const dateStr = String(r[0] || '').trim();
+    const memo = String(r[1] || '').trim();
+    if (!dateStr || !memo) continue;
+
+    if (regex.test(memo)) {
+      const amount = String(r[2] || '').trim();
+      const category = String(r[6] || 'Ask My Accountant').trim();
+      const status = String(r[7] || '').trim();
+      if (status === 'Ask My Accountant') {
+        uncategorizedCount++;
+      } else {
+        alreadyCategorizedCount++;
+      }
+      matches.push({ date: dateStr, memo: memo, amount: amount, category: category });
+    }
+  }
+
+  return {
+    ok: true,
+    totalMatches: matches.length,
+    uncategorizedCount: uncategorizedCount,
+    alreadyCategorizedCount: alreadyCategorizedCount,
+    samples: matches.slice(0, limit)
+  };
 }
 
 /**
