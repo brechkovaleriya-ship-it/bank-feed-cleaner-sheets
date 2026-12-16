@@ -67,7 +67,7 @@ function setupWorkbook() {
     } else {
       sh.clear();
       sh.clearConditionalFormatRules();
-      sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).clearDataValidations();
+      sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).breakApart().clearDataValidations();
     }
     sheets[name] = sh;
   });
@@ -372,7 +372,7 @@ function buildMonthlySummarySheet_(sh) {
   // Hidden helper column H feeds the dynamic Month dropdown ("All Months" + unique YYYY-MM values)
   sh.getRange('H1').setValue('_Month_Choices');
   sh.getRange('H2').setFormula(
-    '={"All Months";IFERROR(SORT(UNIQUE(FILTER(TEXT(' + cleanName + '!A2:A,"yyyy-mm"),' + cleanName + '!A2:A<>"")),1,FALSE))}'
+    '={"All Months";IFERROR(SORT(UNIQUE(FILTER(ARRAYFORMULA(TEXT(' + cleanName + '!A2:A,"yyyy-mm")),' + cleanName + '!A2:A<>"")),1,FALSE))}'
   );
   sh.hideColumns(8);
 
@@ -397,9 +397,9 @@ function buildMonthlySummarySheet_(sh) {
     .setHorizontalAlignment('right').setVerticalAlignment('middle');
   const coverageCell = sh.getRange('E3:F3').merge();
   coverageCell.setFormula(
-    '=IF(COUNTA(' + rawName + '!A2:A)>COUNTA(' + cleanName + '!H2:H),' +
-    '"WARNING: "&(COUNTA(' + rawName + '!A2:A)-COUNTA(' + cleanName + '!H2:H))&" rows not processed",' +
-    '"All "&COUNTA(' + cleanName + '!H2:H)&" rows processed")'
+    '=IF(COUNTA(' + rawName + '!A2:A)>COUNTIF(' + cleanName + '!H2:H,"?*"),' +
+    '"WARNING: "&(COUNTA(' + rawName + '!A2:A)-COUNTIF(' + cleanName + '!H2:H,"?*"))&" rows not processed",' +
+    '"All "&COUNTIF(' + cleanName + '!H2:H,"?*")&" rows processed")'
   );
   coverageCell.setFontWeight('bold').setFontSize(10).setHorizontalAlignment('center').setVerticalAlignment('middle')
     .setBackground('#dcfce7').setFontColor('#166534');
@@ -495,10 +495,9 @@ function buildMonthlySummarySheet_(sh) {
     '"select Col6, Col7, count(Col3), sum(Col3) group by Col6, Col7 order by Col6 ' +
     'label Col6 \'COA Code\', Col7 \'Category\', count(Col3) \'Transactions\', sum(Col3) \'Net Amount\'"';
   const queryFormula =
-    '=IFERROR(QUERY(IF($C$3="All Months",' +
-      'FILTER(' + cleanName + '!A2:I,' + cleanName + '!B2:B<>""),' +
-      'FILTER(' + cleanName + '!A2:I,' + cleanName + '!B2:B<>"",' + monthCond + ')),' +
-      queryClause + ', 0), "No transactions for selected period")';
+    '=IF($C$3="All Months",' +
+      'IFERROR(QUERY(FILTER(' + cleanName + '!A2:I,' + cleanName + '!B2:B<>""),' + queryClause + ',0),"No transactions yet"),' +
+      'IFERROR(QUERY(FILTER(' + cleanName + '!A2:I,' + cleanName + '!B2:B<>"",ARRAYFORMULA(' + monthCond + ')),' + queryClause + ',0),"No transactions for selected period"))';
 
   sh.getRange('B12').setFormula(queryFormula);
   sh.getRange('B12:E12').setFontWeight('bold').setBackground('#1e293b').setFontColor('#ffffff');
