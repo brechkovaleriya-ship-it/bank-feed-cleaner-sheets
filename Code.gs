@@ -67,6 +67,7 @@ function setupWorkbook() {
     } else {
       sh.clear();
       sh.clearConditionalFormatRules();
+      sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns()).clearDataValidations();
     }
     sheets[name] = sh;
   });
@@ -379,13 +380,15 @@ function buildMonthlySummarySheet_(sh) {
   sh.getRange('B3').setValue('Report Period:')
     .setFontWeight('bold').setFontColor('#0f172a').setBackground('#f1f5f9').setVerticalAlignment('middle');
   const monthCell = sh.getRange('C3');
+  monthCell.clearDataValidations();
   monthCell.setValue('All Months')
     .setFontWeight('bold').setFontColor('#0f766e').setBackground('#ecfdf5')
     .setHorizontalAlignment('center').setVerticalAlignment('middle')
     .setBorder(true, true, true, true, true, true, '#0d9488', SpreadsheetApp.BorderStyle.SOLID);
+  SpreadsheetApp.flush();
   const monthRule = SpreadsheetApp.newDataValidation()
     .requireValueInRange(sh.getRange('H2:H'), true)
-    .setAllowInvalid(false)
+    .setAllowInvalid(true)
     .build();
   monthCell.setDataValidation(monthRule);
 
